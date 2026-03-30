@@ -1,191 +1,280 @@
+// Space Invaders Raylib - Game Logic
 #include "game.h"
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
 #include <math.h>
 
-void init_game(Game* g) {
-    g->state = STATE_MENU;
-    g->lives = 3;
-    g->score = 0;
-    g->level = 1;
-    g->ball_count = 1;
-    g->serve_timer = 0;
-    g->launch_ready = false;
+void initGame(Game* g) {
+    memset(g, 0, sizeof(Game));
+    g->player.x = SCREEN_W / 2.0f - PLAYER_W / 2.0f;
+    g->player.y = SCREEN_H - PLAYER_H - 15;
+    g->player.lives = 3;
+    g->player.score = 0;
+    g->player.shootCooldown = 0;
 
-    g->paddle.x = SCREEN_W / 2.0f - PADDLE_W / 2.0f;
-    g->paddle.y = PADDLE_Y;
-    g->paddle.w = PADDLE_W;
-    g->paddle.h = PADDLE_H;
-
-    for (int r = 0; r < BRICK_ROWS; r++) {
-        for (int c = 0; c < BRICK_COLS; c++) {
-            g->bricks[r][c].row = r;
-            g->bricks[r][c].col = c;
-            g->bricks[r][c].alive = true;
-            g->bricks[r][c].color_idx = r;
+    // Init aliens
+    float startX = (SCREEN_W - (ALIEN_COLS * (ALIEN_W + ALIEN_GAP_X))) / 2.0f;
+    for (int r = 0; r < ALIEN_ROWS; r++) {
+        for (int c = 0; c < ALIEN_COLS; c++) {
+            Alien* a = &g->aliens[r][c];
+            a->x = startX + c * (ALIEN_W + ALIEN_GAP_X);
+            a->y = ALIEN_START_Y + r * (ALIEN_H + ALIEN_GAP_Y);
+            a->alive = true;
+            a->type = r; // 0=top, 3=bottom
+            a->row = r;
+            a->col = c;
+            a->explosion = false;
+            a->explosionTimer = 0;
         }
     }
-    g->total_bricks = BRICK_ROWS * BRICK_COLS;
-    g->bricks_remaining = g->total_bricks;
+    g->aliveCount = ALIEN_COLS * ALIEN_ROWS;
+    g->wave = 1;
+    g->moveTimer = 0;
+    g->moveInterval = 0.8f;
+    g->gameOver = false;
+    g->victory = false;
+    g->paused = false;
+    g->scoreDisplay = 0;
+    g->waveMsgTimer = 0;
+    snprintf(g->waveMsg, sizeof(g->waveMsg), "WAVE %d", g->wave);
+}
 
-    reset_ball(g, 0);
-    for (int i = 1; i < MAX_BALLS; i++) {
-        g->balls[i].active = false;
+static void initWave(Game* g, int wave) {
+    g->wave = wave;
+    g->moveInterval = fmaxf(0.15f, 0.8f - (wave - 1) * 0.07f);
+    float startX = (SCREEN_W - (ALIEN_COLS * (ALIEN_W + ALIEN_GAP_X))) / 2.0f;
+    for (int r = 0; r < ALIEN_ROWS; r++) {
+        for (int c = 0; c < ALIEN_COLS; c++) {
+            Alien* a = &g->aliens[r][c];
+            a->x = startX + c * (ALIEN_W + ALIEN_GAP_X);
+            a->y = ALIEN_START_Y + r * (ALIEN_H + ALIEN_GAP_Y);
+            a->alive = true;
+            a->explosion = false;
+            a->explosionTimer = 0;
+        }
+    }
+    g->aliveCount = ALIEN_COLS * ALIEN_ROWS;
+    snprintf(g->waveMsg, sizeof(g->waveMsg), "WAVE %d", g->wave);
+    g->waveMsgTimer = 2.0f;
+}
+
+void fireBullet(Game* g) {
+    if (g->player.shootCooldown > 0) return;
+    for (int i = 0; i < MAX_BULLETS; i++) {
+        if (!g->bullets[i].active) {
+            g->bullets[i].x = g->player.x + PLAYER_W / 2.0f - BULLET_W / 2.0f;
+            g->bullets[i].y = g->player.y;
+            g->bullets[i].dy = -BULLET_SPEED;
+            g->bullets[i].dx = 0;
+            g->bullets[i].active = true;
+            g->bullets[i].isEnemy = false;
+            g->bullets[i].explosion = false;
+            g->player.shootCooldown = 0.25f;
+            break;
+        }
     }
 }
 
-void reset_ball(Game* g, int ball_idx) {
-    Ball* b = &g->balls[ball_idx];
-    b->x = g->paddle.x + PADDLE_W / 2.0f;
-    b->y = PADDLE_Y - BALL_R - 2;
-    
-    float angle = -60.0f + (rand() % 120);
-    float rad = angle * M_PI / 180.0f;
-    b->dx = BALL_SPEED * cosf(rad);
-    b->dy = BALL_SPEED * sinf(rad);
-    // always going up initially
-    if (b->dy > 0) b->dy = -b->dy;
-    
-    b->active = true;
-    g->launch_ready = true;
-}
-
-void launch_ball(Game* g) {
-    g->launch_ready = false;
-}
-
-bool rect_circle_hit(float rx, float ry, int rw, int rh, float cx, float cy, float cr) {
-    float nearest_x = fmaxf(rx, fminf(cx, rx + rw));
-    float nearest_y = fmaxf(ry, fminf(cy, ry + rh));
-    float dx = cx - nearest_x;
-    float dy = cy - nearest_y;
-    return (dx * dx + dy * dy) < (cr * cr);
-}
-
-void update_game(Game* g, float dt) {
-    if (g->state == STATE_MENU) return;
-    if (g->state == STATE_WIN || g->state == STATE_GAMEOVER) return;
-    if (g->state == STATE_NEXT_LEVEL) {
-        g->next_ball_timer -= dt;
-        if (g->next_ball_timer <= 0) {
-            g->state = STATE_PLAYING;
-            g->serve_timer = 2.0f;
-            g->launch_ready = true;
-        }
-        return;
-    }
-    if (g->state == STATE_PAUSED) return;
-
-    // serve timer
-    if (g->serve_timer > 0) {
-        g->serve_timer -= dt;
-        if (g->serve_timer <= 0) {
-            g->launch_ready = true;
+void fireEnemyBullet(Game* g) {
+    // Find bottom-most alien in each column
+    int bottomAliens[ALIEN_COLS];
+    for (int c = 0; c < ALIEN_COLS; c++) bottomAliens[c] = -1;
+    for (int r = ALIEN_ROWS - 1; r >= 0; r--) {
+        for (int c = 0; c < ALIEN_COLS; c++) {
+            if (g->aliens[r][c].alive && bottomAliens[c] == -1) {
+                bottomAliens[c] = r;
+            }
         }
     }
+    // Pick random bottom alien to shoot
+    int candidates = 0;
+    for (int c = 0; c < ALIEN_COLS; c++) if (bottomAliens[c] != -1) candidates++;
+    if (candidates == 0) return;
+    int pick = rand() % candidates;
+    int col = -1;
+    for (int c = 0; c < ALIEN_COLS; c++) {
+        if (bottomAliens[c] != -1) {
+            if (pick == 0) { col = c; break; }
+            pick--;
+        }
+    }
+    if (col == -1) return;
+    int row = bottomAliens[col];
+    for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
+        if (!g->enemyBullets[i].active) {
+            g->enemyBullets[i].x = g->aliens[row][col].x + ALIEN_W / 2.0f - BULLET_W / 2.0f;
+            g->enemyBullets[i].y = g->aliens[row][col].y + ALIEN_H;
+            g->enemyBullets[i].dy = ENEMY_BULLET_SPEED;
+            g->enemyBullets[i].dx = 0;
+            g->enemyBullets[i].active = true;
+            g->enemyBullets[i].isEnemy = true;
+            g->enemyBullets[i].explosion = false;
+            break;
+        }
+    }
+}
 
-    // move paddle to ball if not launched
-    if (g->launch_ready && g->balls[0].active) {
-        g->balls[0].x = g->paddle.x + PADDLE_W / 2.0f;
-        g->balls[0].y = PADDLE_Y - BALL_R - 2;
+bool checkCollision(float ax, float ay, float aw, float ah,
+                   float bx, float by, float bw, float bh) {
+    return ax < bx + bw && ax + aw > bx &&
+           ay < by + bh && ay + ah > by;
+}
+
+void updateGame(Game* g, float dt) {
+    if (g->gameOver || g->victory) return;
+    if (g->paused) return;
+
+    // Wave message timer
+    if (g->waveMsgTimer > 0) g->waveMsgTimer -= dt;
+
+    // Player cooldown
+    if (g->player.shootCooldown > 0) g->player.shootCooldown -= dt;
+
+    // Update player bullets
+    for (int i = 0; i < MAX_BULLETS; i++) {
+        if (!g->bullets[i].active) continue;
+        if (g->bullets[i].explosion) {
+            g->bullets[i].explosionTimer -= dt;
+            if (g->bullets[i].explosionTimer <= 0) g->bullets[i].active = false;
+            continue;
+        }
+        g->bullets[i].y += g->bullets[i].dy * 60 * dt;
+        if (g->bullets[i].y + BULLET_H < 0) g->bullets[i].active = false;
     }
 
-    // update balls
-    for (int bi = 0; bi < g->ball_count; bi++) {
-        Ball* b = &g->balls[bi];
-        if (!b->active) continue;
-
-        b->x += b->dx;
-        b->y += b->dy;
-
-        // wall collisions
-        if (b->x - BALL_R < 0) {
-            b->x = BALL_R;
-            b->dx = fabsf(b->dx);
+    // Update enemy bullets
+    for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
+        if (!g->enemyBullets[i].active) continue;
+        if (g->enemyBullets[i].explosion) {
+            g->enemyBullets[i].explosionTimer -= dt;
+            if (g->enemyBullets[i].explosionTimer <= 0) g->enemyBullets[i].active = false;
+            continue;
         }
-        if (b->x + BALL_R > SCREEN_W) {
-            b->x = SCREEN_W - BALL_R;
-            b->dx = -fabsf(b->dx);
-        }
-        if (b->y - BALL_R < 0) {
-            b->y = BALL_R;
-            b->dy = fabsf(b->dy);
-        }
+        g->enemyBullets[i].y += g->enemyBullets[i].dy * 60 * dt;
+        if (g->enemyBullets[i].y > SCREEN_H) g->enemyBullets[i].active = false;
+    }
 
-        // paddle collision
-        if (rect_circle_hit(g->paddle.x, g->paddle.y, g->paddle.w, g->paddle.h, b->x, b->y, BALL_R)) {
-            if (b->dy > 0) {
-                b->dy = -fabsf(b->dy);
-                // angle based on hit position
-                float hit_pos = (b->x - g->paddle.x) / PADDLE_W; // 0..1
-                float angle = 150.0f + hit_pos * 120.0f; // 150 to 270 degrees
-                float rad = angle * M_PI / 180.0f;
-                float speed = sqrtf(b->dx * b->dx + b->dy * b->dy);
-                b->dx = speed * cosf(rad);
-                b->dy = speed * sinf(rad);
-                if (b->dy > -1.0f) b->dy = -1.0f * speed;
-                b->y = g->paddle.y - BALL_R - 1;
+    // Update alien explosions
+    for (int r = 0; r < ALIEN_ROWS; r++) {
+        for (int c = 0; c < ALIEN_COLS; c++) {
+            Alien* a = &g->aliens[r][c];
+            if (a->explosion) {
+                a->explosionTimer -= dt;
+                if (a->explosionTimer <= 0) {
+                    a->alive = false;
+                    a->explosion = false;
+                }
+            }
+        }
+    }
+
+    // Move aliens
+    g->moveTimer += dt;
+    if (g->moveTimer >= g->moveInterval) {
+        g->moveTimer = 0;
+
+        // Check if any alien hit the wall
+        bool hitWall = false;
+        int dir = 1;
+        for (int r = 0; r < ALIEN_ROWS; r++) {
+            for (int c = ALIEN_COLS - 1; c >= 0; c--) {
+                if (!g->aliens[r][c].alive || g->aliens[r][c].explosion) continue;
+                if (g->aliens[r][c].x + ALIEN_W + ALIEN_STEP_X > SCREEN_W - 10) { hitWall = true; dir = -1; break; }
+            }
+        }
+        for (int r = 0; r < ALIEN_ROWS; r++) {
+            for (int c = 0; c < ALIEN_COLS; c++) {
+                if (!g->aliens[r][c].alive || g->aliens[r][c].explosion) continue;
+                if (g->aliens[r][c].x - ALIEN_STEP_X < 10) { hitWall = true; dir = 1; break; }
             }
         }
 
-        // brick collisions
-        for (int r = 0; r < BRICK_ROWS; r++) {
-            for (int c = 0; c < BRICK_COLS; c++) {
-                Brick* br = &g->bricks[r][c];
-                if (!br->alive) continue;
-
-                float bx = BRICK_LEFT + c * (BRICK_W + BRICK_GAP);
-                float by = BRICK_TOP + r * (BRICK_H + BRICK_GAP);
-
-                if (rect_circle_hit(bx, by, BRICK_W, BRICK_H, b->x, b->y, BALL_R)) {
-                    br->alive = false;
-                    g->bricks_remaining--;
-                    g->score += (BRICK_ROWS - r) * 10;
-
-                    // determine bounce direction
-                    float overlap_left = (bx + BRICK_W) - (b->x - BALL_R);
-                    float overlap_right = (b->x + BALL_R) - bx;
-                    float overlap_top = (by + BRICK_H) - (b->y - BALL_R);
-                    float overlap_bottom = (b->y + BALL_R) - by;
-
-                    float min_overlap_x = fminf(overlap_left, overlap_right);
-                    float min_overlap_y = fminf(overlap_top, overlap_bottom);
-
-                    if (min_overlap_x < min_overlap_y) {
-                        b->dx = -b->dx;
-                    } else {
-                        b->dy = -b->dy;
+        if (hitWall) {
+            // Move down
+            for (int r = 0; r < ALIEN_ROWS; r++) {
+                for (int c = 0; c < ALIEN_COLS; c++) {
+                    if (!g->aliens[r][c].alive || g->aliens[r][c].explosion) continue;
+                    g->aliens[r][c].y += ALIEN_STEP_Y;
+                    // Check if reached player
+                    if (g->aliens[r][c].y + ALIEN_H >= g->player.y) {
+                        g->gameOver = true;
+                        return;
                     }
+                }
+            }
+        } else {
+            // Move horizontally
+            for (int r = 0; r < ALIEN_ROWS; r++) {
+                for (int c = 0; c < ALIEN_COLS; c++) {
+                    if (!g->aliens[r][c].alive || g->aliens[r][c].explosion) continue;
+                    g->aliens[r][c].x += dir * ALIEN_STEP_X;
+                }
+            }
+        }
+    }
+
+    // Enemy shooting
+    static float enemyShootTimer = 0;
+    enemyShootTimer += dt;
+    float shootInterval = fmaxf(0.5f, 2.0f - g->wave * 0.15f);
+    if (enemyShootTimer >= shootInterval) {
+        enemyShootTimer = 0;
+        fireEnemyBullet(g);
+    }
+
+    // Collision: player bullets vs aliens
+    for (int i = 0; i < MAX_BULLETS; i++) {
+        if (!g->bullets[i].active || g->bullets[i].explosion) continue;
+        for (int r = 0; r < ALIEN_ROWS; r++) {
+            for (int c = 0; c < ALIEN_COLS; c++) {
+                Alien* a = &g->aliens[r][c];
+                if (!a->alive || a->explosion) continue;
+                if (checkCollision(g->bullets[i].x, g->bullets[i].y, BULLET_W, BULLET_H,
+                                   a->x, a->y, ALIEN_W, ALIEN_H)) {
+                    g->bullets[i].explosion = true;
+                    g->bullets[i].explosionTimer = EXPLOSION_DURATION;
+                    a->explosion = true;
+                    a->explosionTimer = EXPLOSION_DURATION;
+                    g->aliveCount--;
+                    // Score by type: top=40, 2nd=20, 3rd=10, bottom=5
+                    int pts = (a->type == 0) ? 40 : (a->type == 1) ? 20 : (a->type == 2) ? 10 : 5;
+                    g->player.score += pts;
                     break;
                 }
             }
         }
+    }
 
-        // ball fell
-        if (b->y - BALL_R > SCREEN_H) {
-            b->active = false;
+    // Collision: enemy bullets vs player
+    for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
+        if (!g->enemyBullets[i].active || g->enemyBullets[i].explosion) continue;
+        if (checkCollision(g->enemyBullets[i].x, g->enemyBullets[i].y, BULLET_W, BULLET_H,
+                          g->player.x, g->player.y, PLAYER_W, PLAYER_H)) {
+            g->enemyBullets[i].explosion = true;
+            g->enemyBullets[i].explosionTimer = EXPLOSION_DURATION;
+            g->player.lives--;
+            if (g->player.lives <= 0) {
+                g->gameOver = true;
+            }
+            break;
         }
     }
 
-    // check if all balls lost
-    bool any_active = false;
-    for (int i = 0; i < g->ball_count; i++) {
-        if (g->balls[i].active) { any_active = true; break; }
-    }
-
-    if (!any_active) {
-        g->lives--;
-        if (g->lives <= 0) {
-            g->state = STATE_GAMEOVER;
+    // Victory check
+    if (g->aliveCount <= 0) {
+        // Next wave
+        g->wave++;
+        if (g->wave > 5) {
+            g->victory = true;
         } else {
-            g->state = STATE_PLAYING;
-            g->serve_timer = 1.5f;
-            g->launch_ready = false;
-            reset_ball(g, 0);
+            initWave(g, g->wave);
+            // Reset bullets
+            for (int i = 0; i < MAX_BULLETS; i++) g->bullets[i].active = false;
+            for (int i = 0; i < MAX_ENEMY_BULLETS; i++) g->enemyBullets[i].active = false;
         }
     }
 
-    // check win
-    if (g->bricks_remaining <= 0) {
-        g->state = STATE_WIN;
-    }
+    // Score display smoothing
+    g->scoreDisplay += (g->player.score - g->scoreDisplay) * dt * 10;
 }
